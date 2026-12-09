@@ -11,7 +11,7 @@ gi.require_version("Adw", "1")
 from gi.repository import Adw, Gio, GLib, GObject, Gtk, Pango  # noqa: E402
 
 from ..util import fmt_bytes, fmt_percent, fmt_rate  # noqa: E402
-from .widgets import label, set_image_icon  # noqa: E402
+from .widgets import label, set_image_icon, sync_sorted_store  # noqa: E402
 
 
 class ProcessItem(GObject.Object):
@@ -310,35 +310,8 @@ class ProcessView(Gtk.Box):
     def update(self, snap) -> None:
         procs = snap.processes
         selected = self.selected_pid()
-        gone = [pid for pid in self.items if pid not in procs]
-        self.store.freeze_notify() if hasattr(self.store, "freeze_notify") else None
-        if gone:
-            gone_set = set(gone)
-            # remove from the end so indices stay valid
-            n = self.store.get_n_items()
-            for i in range(n - 1, -1, -1):
-                it = self.store.get_item(i)
-                if it.pid in gone_set:
-                    self.store.remove(i)
-            for pid in gone:
-                del self.items[pid]
-        new_items = []
-        for pid, ps in procs.items():
-            item = self.items.get(pid)
-            icon = self._icon_for(ps)
-            if item is None:
-                item = ProcessItem()
-                item.apply(ps, icon)
-                self.items[pid] = item
-                new_items.append(item)
-            else:
-                item.apply(ps, icon)
-        if new_items:
-            self.store.splice(self.store.get_n_items(), 0, new_items)
-        # property changes do not re-sort automatically
-        sorter = self.view.get_sorter()
-        if sorter is not None:
-            sorter.changed(Gtk.SorterChange.DIFFERENT)
+        sync_sorted_store(self.store, self.items, procs, lambda _pid: ProcessItem(),
+                          lambda item, ps: item.apply(ps, self._icon_for(ps)), self.view.get_sorter())
         if selected is not None and self.selected_pid() != selected:
             self._reselect(selected)
         total_cpu = sum(p.cpu for p in procs.values())

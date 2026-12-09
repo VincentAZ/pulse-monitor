@@ -7,7 +7,7 @@ gi.require_version("Gtk", "4.0")
 from gi.repository import Gio, GObject, Gtk, Pango  # noqa: E402
 
 from ..util import fmt_bytes, fmt_percent, fmt_rate  # noqa: E402
-from .widgets import label, set_image_icon  # noqa: E402
+from .widgets import label, set_image_icon, sync_sorted_store  # noqa: E402
 
 
 class AppItem(GObject.Object):
@@ -162,29 +162,7 @@ class AppsView(Gtk.Box):
 
     def update(self, snap) -> None:
         apps = snap.apps
-        gone = [k for k in self.items if k not in apps]
-        if gone:
-            gone_set = set(gone)
-            for i in range(self.store.get_n_items() - 1, -1, -1):
-                if self.store.get_item(i).app_id in gone_set:
-                    self.store.remove(i)
-            for k in gone:
-                del self.items[k]
-        new_items = []
-        for key, a in apps.items():
-            item = self.items.get(key)
-            if item is None:
-                item = AppItem()
-                item.apply(a)
-                self.items[key] = item
-                new_items.append(item)
-            else:
-                item.apply(a)
-        if new_items:
-            self.store.splice(self.store.get_n_items(), 0, new_items)
-        sorter = self.view.get_sorter()
-        if sorter is not None:
-            sorter.changed(Gtk.SorterChange.DIFFERENT)
+        sync_sorted_store(self.store, self.items, apps, lambda _app_id: AppItem(), AppItem.apply, self.view.get_sorter())
         self.footer_label.set_label(f"{len(apps)} applications · {sum(len(a.pids) for a in apps.values())} processes · "
                                     f"CPU {fmt_percent(min(1.0, sum(a.cpu for a in apps.values())))} · "
                                     f"RSS {fmt_bytes(sum(a.memory for a in apps.values()))}")

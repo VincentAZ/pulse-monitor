@@ -18,6 +18,8 @@ class MountInfo:
     fstype: str
     total: int
     used: int
+    free: int = 0             # what an unprivileged user can still write (statvfs f_bavail)
+    device: str = ""          # kernel name of the mounted block device, e.g. nvme0n1p2 or dm-0
 
 
 @dataclass
@@ -27,6 +29,10 @@ class VolumeInfo:
     fstype: str               # e.g. ntfs, ext4; "" when udev found no filesystem
     label: str = ""
     mountpoint: str = ""
+    size: int = 0             # size of the partition in bytes
+    total: int = 0            # size of the filesystem; like used and free, known only while mounted
+    used: int = 0
+    free: int = 0             # what an unprivileged user can still write (statvfs f_bavail)
 
     @property
     def display_name(self) -> str:
@@ -37,6 +43,24 @@ class VolumeInfo:
     def mounted(self) -> bool:
         return bool(self.mountpoint)
 
+    @property
+    def capacity(self) -> int:
+        """Size of the filesystem when mounted, else of the partition that holds it."""
+        return self.total or self.size
+
+    @property
+    def used_fraction(self) -> float | None:
+        """Share of the usable space that is taken, counted the way df does. None when not mounted."""
+        usable = self.used + self.free
+        if not self.mounted or usable <= 0:
+            return None
+        return self.used / usable
+
+    @property
+    def reserved(self) -> int:
+        """Space that is neither used nor available to the user (ext4 keeps 5% back for root)."""
+        return max(0, self.total - self.used - self.free) if self.mounted else 0
+
 
 @dataclass
 class DiskInfo:
@@ -46,9 +70,23 @@ class DiskInfo:
     capacity: int
     removable: bool = False
     is_system: bool = False
+    usb: bool = False
     mounts: list[MountInfo] = field(default_factory=list)
     partitions: list[str] = field(default_factory=list)
     volumes: list[VolumeInfo] = field(default_factory=list)
+
+    @property
+    def filesystems(self) -> list[VolumeInfo]:
+        """The volumes, plus mounted filesystems that sit on a mapped device (LVM, LUKS, RAID)
+        on this disk instead of directly on one of its partitions."""
+        out = list(self.volumes)
+        seen = {v.device for v in out}
+        for m in self.mounts:
+            if m.device and m.device not in seen:
+                seen.add(m.device)
+                out.append(VolumeInfo(device=m.device, fstype=m.fstype, mountpoint=m.mountpoint, size=m.total,
+                                      total=m.total, used=m.used, free=m.free))
+        return out
 
     @property
     def formatted(self) -> int:
@@ -135,15 +173,15 @@ def parse_udev_data(text: str) -> dict[str, str]:
 
 
 def read_volume(disk: str, device: str) -> VolumeInfo | None:
-    """Filesystem type and label of a partition from the udev database (readable without root)."""
-    devpath = f"{SYS_BLOCK}/{disk}/dev" if disk == device else f"{SYS_BLOCK}/{disk}/{device}/dev"
-    majmin = (read_text(devpath, "") or "").strip()
+    """Size of a partition from sysfs, filesystem type and label from the udev database (no root needed)."""
+    base = f"{SYS_BLOCK}/{disk}" if disk == device else f"{SYS_BLOCK}/{disk}/{device}"
+    majmin = (read_text(f"{base}/dev", "") or "").strip()
     if not majmin:
         return None
     props = parse_udev_data(read_text(f"{UDEV_DATA}/b{majmin}", "") or "")
     fstype = props.get("ID_FS_TYPE", "")
     label = unescape_udev(props.get("ID_FS_LABEL_ENC", "")) or props.get("ID_FS_LABEL", "").replace("_", " ")
-    return VolumeInfo(device=device, fstype=fstype, label=label)
+    return VolumeInfo(device=device, fstype=fstype, label=label, size=(read_int(f"{base}/size", 0) or 0) * SECTOR)
 
 
 class DiskCollector:
@@ -192,7 +230,8 @@ class DiskCollector:
                 kind = "HDD"
             else:
                 kind = "SSD"
-            info = DiskInfo(name=name, model=model, kind=kind, capacity=size, removable=removable)
+            usb = "/usb" in os.path.realpath(base)
+            info = DiskInfo(name=name, model=model, kind=kind, capacity=size, removable=removable, usb=usb)
             try:
                 for entry in os.listdir(base):
                     if entry.startswith(name) and os.path.isdir(f"{base}/{entry}"):
@@ -236,11 +275,13 @@ class DiskCollector:
                 continue
             total = st.f_frsize * st.f_blocks
             used = st.f_frsize * (st.f_blocks - st.f_bfree)
+            free = st.f_frsize * st.f_bavail
             seen_mp.add(mp)
-            disks[disk].mounts.append(MountInfo(mp, source, fstype, total, used))
+            disks[disk].mounts.append(MountInfo(mp, source, fstype, total, used, free, dev))
             for vol in disks[disk].volumes:
                 if vol.device == dev and not vol.mountpoint:
                     vol.mountpoint = mp
+                    vol.total, vol.used, vol.free = total, used, free
             if mp == "/":
                 disks[disk].is_system = True
         self.disks = disks

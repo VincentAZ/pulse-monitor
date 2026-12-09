@@ -70,7 +70,7 @@ class ScreenshotTourTests(unittest.TestCase):
         files = sorted(os.listdir(self.shots))
         names = " ".join(files)
         for expected in ("performance-cpu", "performance-cpu-cores", "performance-memory", "performance-disk",
-                         "performance-net", "gpu-tab", "processes", "processes-search", "apps"):
+                         "performance-net", "gpu-tab", "processes", "processes-search", "apps", "drives"):
             self.assertIn(expected, names, f"missing screenshot for {expected}: {files}")
 
     def test_screenshots_are_real_images(self):
@@ -332,6 +332,238 @@ class InProcessWidgetTests(unittest.TestCase):
             page.udisks = disk_mod.UDisksClient()
             page.volumes = None
             page._set_volumes(self.snap.disk_infos[page.name].volumes, self.snap.disk_infos[page.name].is_system)
+
+    def test_drives_tab_matches_snapshot(self):
+        from pulse.ui.drives_view import totals_text, usage_level, volume_texts
+        dv = self.window.drives_view
+        self.window.activate_action("win.tab-drives", None)
+        self.assertEqual(self.window.view_stack.get_visible_child_name(), "drives")
+        self.window.on_snapshot(self.snap)
+        self.assertEqual(list(dv.cards), list(self.snap.disk_infos))
+        self.assertFalse(dv.empty.get_visible())
+        self.assertEqual(dv.footer_label.get_label(), totals_text(self.snap.disk_infos))
+        for name, info in self.snap.disk_infos.items():
+            card = dv.cards[name]
+            self.assertEqual(card.title.get_label(), info.model)
+            self.assertIn(name, card.subtitle.get_label())
+            self.assertEqual("System disk" in card.subtitle.get_label(), info.is_system)
+            self.assertEqual(list(card.rows), [v.device for v in info.filesystems])
+            for vol in info.filesystems:
+                row = card.rows[vol.device]
+                figure, meta, usage = volume_texts(vol)
+                self.assertEqual(row.name.get_label(), vol.display_name)
+                self.assertEqual(row.figure.get_label(), figure)
+                self.assertEqual(row.meta.get_label(), meta)
+                self.assertTrue(row.usage.get_label().endswith(usage))
+                self.assertEqual(row.bar.get_visible(), vol.mounted)
+                self.assertEqual(row.open_button.get_visible(), vol.mounted)
+                if vol.mounted:
+                    self.assertAlmostEqual(row.bar.fraction, vol.used_fraction)
+                    self.assertEqual(row.level, usage_level(vol.used_fraction))
+        root = next(v for info in self.snap.disk_infos.values() for v in info.filesystems if v.mountpoint == "/")
+        st = os.statvfs("/")
+        self.assertEqual(root.total, st.f_frsize * st.f_blocks)
+
+    def test_drives_tab_follows_changes(self):
+        """Synthetic drives: warning levels, unmounted volumes, drives and volumes coming and going."""
+        from types import SimpleNamespace
+        from unittest import mock
+        import pulse.ui.drives_view as drives_mod
+        from pulse.collectors.disk import DiskInfo, MountInfo, VolumeInfo
+        from pulse.ui.graph import COLORS, hex_to_rgb
+        gib = 1024 ** 3
+        dv = self.window.drives_view
+        full = VolumeInfo("sdy1", "ext4", "", "/mnt/full", 100 * gib, 100 * gib, 93 * gib, 2 * gib)
+        tight = VolumeInfo("sdy2", "ext4", "Media", "/mnt/media", 100 * gib, 100 * gib, 92 * gib, 8 * gib)
+        spare = VolumeInfo("sdy3", "exfat", "Spare", "", 50 * gib)
+        infos = {
+            "sdy": DiskInfo("sdy", "Test Disk", "SSD", 256 * gib, volumes=[full, tight, spare],
+                            mounts=[MountInfo("/mnt/lvm", "/dev/mapper/vg-data", "xfs", 6 * gib, 3 * gib, 3 * gib, "dm-7")]),
+            "sdz": DiskInfo("sdz", "Blank Stick", "Removable", 32 * gib, removable=True, usb=True),
+        }
+        try:
+            dv.update(SimpleNamespace(disk_infos=infos))
+            self.assertEqual(list(dv.cards), ["sdy", "sdz"])
+            card = dv.cards["sdy"]
+            self.assertEqual(card.capacity.get_label(), "256.0 GiB")
+            self.assertEqual(card.subtitle.get_label(), "sdy · SSD")
+            self.assertEqual(list(card.rows), ["sdy1", "sdy2", "sdy3", "dm-7"])
+            self.assertEqual(dv.cards["sdz"].subtitle.get_label(), "sdz · Removable · USB")
+            self.assertTrue(dv.cards["sdz"].empty.get_visible())
+            self.assertFalse(dv.cards["sdz"].rows_box.get_visible())
+            # critical: red bar, and the state is spelled out next to a warning icon rather than left to the colour
+            row = card.rows["sdy1"]
+            self.assertEqual((row.level, row.bar.color), ("critical", hex_to_rgb(COLORS["critical"])))
+            self.assertAlmostEqual(row.bar.fraction, 93 / 95)
+            self.assertEqual(row.figure.get_label(), "2.0 GiB free of 100.0 GiB")
+            self.assertEqual(row.usage.get_label(), "Almost full · 93.0 GiB used · 98%")
+            self.assertTrue(row.status_icon.get_visible())
+            self.assertIn("5.0 GiB reserved for root", row.meta.get_label())
+            row = card.rows["sdy2"]
+            self.assertEqual((row.level, row.bar.color), ("warning", hex_to_rgb(COLORS["warning"])))
+            self.assertEqual(row.usage.get_label(), "Getting full · 92.0 GiB used · 92%")
+            self.assertEqual(row.name.get_label(), "Media")
+            # not mounted: size only, no bar pretending to be 0% used, nothing to open
+            row = card.rows["sdy3"]
+            self.assertEqual((row.figure.get_label(), row.usage.get_label()), ("50.0 GiB", "Not mounted"))
+            self.assertFalse(row.bar.get_visible())
+            self.assertFalse(row.open_button.get_visible())
+            self.assertFalse(row.status_icon.get_visible())
+            # a filesystem on a mapped device is listed with the disk that holds it
+            row = card.rows["dm-7"]
+            self.assertEqual((row.name.get_label(), row.level), ("/mnt/lvm", "normal"))
+            self.assertEqual(row.bar.color, hex_to_rgb(COLORS["disk"]))
+            self.assertFalse(row.status_icon.get_visible())
+            self.assertEqual(dv.footer_label.get_label(),
+                             "2 drives · 288.0 GiB capacity · 188.0 GiB used · 13.0 GiB free · 1 volume not mounted")
+            # open button -> file manager hand-off with the mount point; failures become a toast
+            row = card.rows["sdy2"]
+            with mock.patch.object(drives_mod, "open_folder", return_value=None) as of:
+                row.open_button.emit("clicked")
+                self.assertEqual(of.call_args.args[0], "/mnt/media")
+            with mock.patch.object(drives_mod, "open_folder", return_value="Could not open /mnt/media"), \
+                 mock.patch.object(self.window, "toast") as toast:
+                row.open_button.emit("clicked")
+                toast.assert_called_once_with("Could not open /mnt/media")
+            # the spare volume gets mounted, one volume fills up further, a volume and a drive go away,
+            # and a new drive sorts in front: widgets are reused, reordered and removed to match
+            kept = card.rows["sdy2"]
+            spare2 = VolumeInfo("sdy3", "exfat", "Spare", "/mnt/spare", 50 * gib, 50 * gib, 10 * gib, 40 * gib)
+            tight2 = VolumeInfo("sdy2", "ext4", "Media", "/mnt/media", 100 * gib, 100 * gib, 95 * gib, 0)
+            infos2 = {
+                "sdx": DiskInfo("sdx", "New Disk", "HDD", 500 * gib),
+                "sdy": DiskInfo("sdy", "Test Disk", "SSD", 256 * gib, volumes=[spare2, tight2]),
+            }
+            dv.update(SimpleNamespace(disk_infos=infos2))
+            self.assertEqual(list(dv.cards), ["sdx", "sdy"])
+            self.assertIs(dv.cards["sdy"], card)
+            self.assertEqual(list(card.rows), ["sdy3", "sdy2"])
+            self.assertIs(card.rows["sdy2"], kept)
+            order = []
+            child = dv.cards_box.get_first_child()
+            while child is not None:
+                if isinstance(child, drives_mod.DriveCard):
+                    order.append(child.name)
+                child = child.get_next_sibling()
+            self.assertEqual(order, ["sdx", "sdy"])
+            order = []
+            child = card.rows_box.get_first_child()
+            while child is not None:
+                order.append(child.device)
+                child = child.get_next_sibling()
+            self.assertEqual(order, ["sdy3", "sdy2"])
+            row = card.rows["sdy3"]
+            self.assertTrue(row.bar.get_visible())
+            self.assertTrue(row.open_button.get_visible())
+            self.assertEqual(row.usage.get_label(), "10.0 GiB used · 20%")
+            self.assertEqual((kept.level, kept.bar.fraction), ("critical", 1.0))
+            self.assertEqual(kept.figure.get_label(), "0 B free of 100.0 GiB")
+            # no drives at all
+            dv.update(SimpleNamespace(disk_infos={}))
+            self.assertEqual(dv.cards, {})
+            self.assertTrue(dv.empty.get_visible())
+        finally:
+            dv.update(self.snap)
+        self.assertEqual(list(dv.cards), list(self.snap.disk_infos))
+
+    def test_drive_activity_button_and_refresh(self):
+        from unittest import mock
+        dv = self.window.drives_view
+        self.window.view_stack.set_visible_child_name("drives")
+        self.window.on_snapshot(self.snap)
+        name = list(self.snap.disk_infos)[-1]
+        dv.cards[name].activity_button.emit("clicked")
+        self.assertEqual(self.window.view_stack.get_visible_child_name(), "performance")
+        self.assertEqual(self.window.current_page_key, f"disk.{name}")
+        # F5 re-reads mounts and free space instead of waiting for the periodic scan
+        with mock.patch.object(self.sampler.disk, "request_discovery") as redisc, \
+             mock.patch.object(self.sampler, "request_sample") as resample:
+            self.window.activate_action("win.refresh", None)
+            redisc.assert_called_once()
+            resample.assert_called_once()
+
+    def test_sorted_tables_add_rows_while_still_in_order(self):
+        """Gtk.SortListModel merges added rows into the rows it holds, trusting that those are in order.
+
+        A table that updates the values of its existing rows before adding the new ones makes that
+        merge run on a stale order. GTK then scrambles the merge silently, or notices and logs
+        "Comparison method violates its general contract", a critical that aborted the screenshot
+        tour about one run in five. A signal emission hook runs before the sort model's own handler,
+        so it sees the rows exactly as the merge will.
+        """
+        import random
+        from types import SimpleNamespace
+        from gi.repository import Gio, GObject
+        from pulse.collectors.gpu import GpuProcess, GpuSample
+        from pulse.collectors.processes import AppSample, ProcessSample
+        from pulse.sampler import History
+        from pulse.ui.apps_view import AppsView
+        from pulse.ui.gpu_view import GpuView
+        from pulse.ui.process_view import ProcessView
+
+        rng = random.Random(7)
+        scratch = self.Gtk.Window()  # fresh tables, so the window's own ones and its key capture stay as they are
+        views = {"processes": ProcessView(self.settings, self.sampler.desktop, scratch), "apps": AppsView(scratch),
+                 "gpu": GpuView(History(8), self.settings, scratch)}
+        watched = [(name, v.sort_model.get_model(), v.sort_model) for name, v in views.items()]
+        stale, checked = [], {name: 0 for name in views}
+        state = {"tick": 0}
+
+        def before_merge(model, _position, removed, added, *_rest):
+            for name, source, sorted_model in watched:
+                if model is not source or not added:
+                    continue
+                held = sorted_model.get_n_items() - added + removed  # the source already counts the new rows
+                rows = [sorted_model.get_item(i) for i in range(held)]
+                sorter = sorted_model.get_sorter()
+                bad = sum(1 for a, b in zip(rows, rows[1:]) if sorter.compare(a, b) == self.Gtk.Ordering.LARGER)
+                if held >= 2:
+                    checked[name] += 1
+                if bad:
+                    stale.append(f"{name} tick {state['tick']}: {bad} of {held} rows out of order when {added} were added")
+            return True
+
+        procs: dict[int, ProcessSample] = {}
+        next_pid = [10_000_000]  # above any real pid_max
+
+        def spawn():
+            next_pid[0] += 1
+            pid = next_pid[0]
+            procs[pid] = ProcessSample(pid=pid, name=f"churn{pid}", user="user", app_id=f"churn.app{pid}")
+
+        hook = GObject.add_emission_hook(Gio.ListStore, "items-changed", before_merge)
+        try:
+            for _ in range(40):
+                spawn()
+            for tick in range(6):
+                state["tick"] = tick
+                for pid in rng.sample(sorted(procs), 2 if tick else 0):
+                    del procs[pid]
+                for _ in range(3 if tick else 0):
+                    spawn()
+                for p in procs.values():  # every reading moves, so the old order no longer holds
+                    p.cpu = rng.random() * 0.1
+                    p.rss = rng.randrange(1, 1 << 32)
+                apps = {p.app_id: AppSample(p.app_id, p.app_id, None, [p.pid], p.cpu, p.rss) for p in procs.values()}
+                gpu = GpuSample("gpu0", 0.0, util=0.5, processes={
+                    pid: GpuProcess(pid, "Graphics", gpu_util=rng.random(), vram=rng.randrange(1, 1 << 32))
+                    for pid in procs if pid % 2 == 0})
+                snap = SimpleNamespace(processes=dict(procs), apps=apps, gpus={"gpu0": gpu}, gpu_infos={})
+                for view in views.values():
+                    view.update(snap)
+                # whatever happened on the way, each update must end sorted and complete
+                for name, view in views.items():
+                    sm = view.sort_model
+                    rows = [sm.get_item(i) for i in range(sm.get_n_items())]
+                    self.assertFalse(any(sm.get_sorter().compare(a, b) == self.Gtk.Ordering.LARGER
+                                         for a, b in zip(rows, rows[1:])), f"{name} unsorted after tick {tick}")
+                    self.assertEqual(len(rows), len(view.items), name)
+        finally:
+            GObject.remove_emission_hook(Gio.ListStore, "items-changed", hook)
+            scratch.destroy()
+        self.assertFalse(stale, "rows were merged into a stale sort order:\n" + "\n".join(stale))
+        for name, n in checked.items():
+            self.assertGreaterEqual(n, 5, f"{name}: the hook saw too few additions for this test to mean anything")
 
     def test_end_process_dialog_cancel(self):
         """Opening the confirmation and cancelling must not signal anything."""

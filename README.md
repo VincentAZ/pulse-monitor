@@ -10,7 +10,7 @@
     <img alt="Python" src="https://img.shields.io/badge/Python-3.11%2B-315c49?style=flat-square&logo=python&logoColor=white">
     <img alt="GTK" src="https://img.shields.io/badge/UI-GTK_4_%2B_libadwaita-4a745d?style=flat-square&logo=gnome&logoColor=white">
     <img alt="GPUs" src="https://img.shields.io/badge/GPUs-NVIDIA_%7C_AMD_%7C_Intel-315c49?style=flat-square">
-    <img alt="Tests" src="https://img.shields.io/badge/tests-70_passing-315c49?style=flat-square">
+    <img alt="Tests" src="https://img.shields.io/badge/tests-83_passing-315c49?style=flat-square">
     <img alt="License" src="https://img.shields.io/badge/license-MIT-4b6b53?style=flat-square">
   </p>
 </div>
@@ -21,7 +21,8 @@ If you run anything on a GPU, you know the routine: Mission Center for the syste
 with nvtop for the GPU, and a lot of alt-tabbing to figure out which process is eating VRAM.
 Pulse puts both in one GNOME app. The Performance tab is the Mission Center layout you already
 know. The GPU tab is nvtop's per-process view with real widgets. Processes and Apps tabs tie it
-together with disk, network and GPU columns side by side.
+together with disk, network and GPU columns side by side, and the Drives tab shows how full every
+drive is.
 
 Everything is written from scratch and read straight from the kernel: `/proc`, `/sys`, DRM
 `fdinfo`, hwmon and NVML. Nothing is bundled, nothing is shelled out to, and nothing ever
@@ -33,9 +34,9 @@ leaves your machine.
 
 ## Screenshots
 
-| GPU tab, nvtop style | Dark mode |
-| --- | --- |
-| ![GPU tab with cards per GPU and a per-process table](docs/screenshots/gpu-tab.png) | ![GPU tab in dark mode](docs/screenshots/gpu-tab-dark.png) |
+| GPU tab, nvtop style | Dark mode | Drives and capacity |
+| --- | --- | --- |
+| ![GPU tab with cards per GPU and a per-process table](docs/screenshots/gpu-tab.png) | ![GPU tab in dark mode](docs/screenshots/gpu-tab-dark.png) | ![Drives tab with a usage bar per volume](docs/screenshots/drives.png) |
 
 | All 32 logical processors | GPU page | Processes |
 | --- | --- | --- |
@@ -61,7 +62,7 @@ Every screenshot is produced by the test suite's screenshot tour, so they match 
   eject it cleanly, Pulse tells you why and can clear the dirty flag after a password prompt.
 - **Feels like GNOME.** libadwaita widgets, light and dark themes, a responsive layout that
   collapses to a phone-width window, keyboard shortcuts for everything.
-- **Tested like it matters.** 70 tests across parsers, live collectors, the sampler thread and a
+- **Tested like it matters.** 83 tests across parsers, live collectors, the sampler thread and a
   GUI tour that launches the real app, walks every view and checks the screenshots.
 
 ## Features
@@ -87,6 +88,14 @@ Continue / Details behind confirmation dialogs.
 
 **Apps tab**: processes grouped by application (systemd app scopes) with desktop names and icons,
 process counts, and summed CPU / memory / disk / GPU usage.
+
+**Drives tab**: a card per physical drive with its model, type (NVMe / SSD / HDD / removable, USB,
+system disk) and capacity, and a row per volume with a usage bar, free space, used space and
+percentage. Usage is counted the way `df` counts it, and space a filesystem keeps back for root
+is called out. Bars turn amber at 90% and red at 95%, with the state written next to them.
+Volumes that are not mounted show their size; swap, LUKS, LVM and RAID members are labelled as
+such, and filesystems on LVM or LUKS are listed under the drive that holds them. Each volume opens
+in Files, and each drive links to its Performance page.
 
 **Supported GPUs**
 
@@ -131,10 +140,10 @@ pulse --help
 
 | Shortcut | Action |
 | --- | --- |
-| Ctrl+1 … Ctrl+4 | Performance, GPU, Processes, Apps |
+| Ctrl+1 … Ctrl+5 | Performance, GPU, Processes, Apps, Drives |
 | Ctrl+F | search processes |
 | Delete | end the selected process |
-| F5 | sample now |
+| F5 | sample now, and re-read mounts and free space |
 | Ctrl+, | preferences (update interval, graph window, kernel threads, virtual interfaces) |
 | Ctrl+? | all shortcuts |
 | Ctrl+Q | quit |
@@ -175,10 +184,10 @@ and the `pci.ids` file.
 
 | Layer | What it checks |
 | --- | --- |
-| `tests/test_parsers.py` | every parser and formatter against synthetic input: `/proc/stat`, `/proc/meminfo`, SMBIOS, block stats, `/proc/net/dev`, `if_inet6`, `iw`, `fdinfo` for amdgpu / i915 / xe, process stat lines, cgroup scopes, udev data, udisks paths |
+| `tests/test_parsers.py` | every parser and formatter against synthetic input: `/proc/stat`, `/proc/meminfo`, SMBIOS, block stats, `/proc/net/dev`, `if_inet6`, `iw`, `fdinfo` for amdgpu / i915 / xe, process stat lines, cgroup scopes, udev data, udisks paths, drive capacity figures and wording |
 | `tests/test_settings.py`, `tests/test_sampler.py` | persistence, validation, ring buffers, sampler cadence, interval changes, failure isolation |
-| `tests/test_collectors_live.py` | every collector on the real machine: our own PID shows CPU after burning CPU, a killed child disappears, write traffic shows up on the system disk, GPU numbers stay inside 0–100 %, volumes cover every mount |
-| `tests/test_ui.py` | launches the real app, drives every view with `--screenshot-dir`, verifies each PNG is a real image and that no traceback or GTK critical occurred; in-process widget tests for the process table, apps and GPU views, settings propagation, the end-process dialog, and the disk page's mount flow against a fake udisks |
+| `tests/test_collectors_live.py` | every collector on the real machine: our own PID shows CPU after burning CPU, a killed child disappears, write traffic shows up on the system disk, GPU numbers stay inside 0–100 %, volumes cover every mount, free space agrees with `statvfs` |
+| `tests/test_ui.py` | launches the real app, drives every view with `--screenshot-dir`, verifies each PNG is a real image and that no traceback or GTK critical occurred; in-process widget tests for the process table, apps and GPU views, settings propagation, the end-process dialog, the disk page's mount flow against a fake udisks, the Drives tab against real and synthetic drives, and that the sorted tables never merge new rows into a stale order |
 
 Set `PULSE_KEEP_SHOTS=/some/dir` to keep the tour's screenshots. The tour renders the window
 directly through Gsk instead of waiting for compositor frames, so it works while the window is

@@ -98,6 +98,33 @@ class DiskLiveTests(unittest.TestCase):
         d.request_discovery()
         self.assertEqual(d._last_discovery, 0.0)
 
+    def test_capacity_and_free_space(self):
+        d = DiskCollector()
+        for info in d.disks.values():
+            for m in info.mounts:
+                self.assertTrue(m.device, f"{m.mountpoint}: mount without a device name")
+                self.assertLessEqual(m.used + m.free, m.total)
+            devices = {v.device for v in info.filesystems}
+            self.assertTrue({m.device for m in info.mounts} <= devices, f"{info.name}: a mount is missing from {devices}")
+            for v in info.volumes:
+                self.assertGreater(v.size, 0, f"{v.device}: no partition size")
+                self.assertLessEqual(v.size, info.capacity)
+                if v.mounted:
+                    self.assertGreater(v.total, 0)
+                    self.assertLessEqual(v.total, v.size, f"{v.device}: filesystem larger than its partition")
+                    self.assertGreaterEqual(v.free, 0)
+                    self.assertLessEqual(v.used + v.free, v.total)
+                    self.assertTrue(0.0 <= v.used_fraction <= 1.0)
+                else:
+                    self.assertIsNone(v.used_fraction)
+        # the root filesystem agrees with statvfs (what df prints), give or take what was written meanwhile
+        root = next(v for info in d.disks.values() for v in info.filesystems if v.mountpoint == "/")
+        st = os.statvfs("/")
+        self.assertEqual(root.total, st.f_frsize * st.f_blocks)
+        self.assertAlmostEqual(root.free, st.f_frsize * st.f_bavail, delta=512 * 1024 * 1024)
+        system = next(x for x in d.disks.values() if x.is_system)
+        self.assertEqual("/usb" in os.path.realpath(f"/sys/block/{system.name}"), system.usb)
+
 
 class NetworkLiveTests(unittest.TestCase):
     def test_discovery_and_rates(self):

@@ -3,13 +3,15 @@ import unittest
 
 from . import helpers  # noqa: F401
 from pulse.collectors.cpu import CpuTimes, parse_cache_size, parse_proc_stat
-from pulse.collectors.disk import VolumeInfo, parse_block_stat, parse_udev_data, unescape_udev
+from pulse.collectors.disk import DiskInfo, MountInfo, VolumeInfo, parse_block_stat, parse_udev_data, unescape_udev
 from pulse.collectors.gpu_drm import _max_dpm_mhz, _parse_link_speed, parse_fdinfo
 from pulse.collectors.gpu_nvidia import _normalize_bus_id
 from pulse.collectors.memory import parse_meminfo, parse_smbios_type17
 from pulse.collectors.network import parse_if_inet6, parse_iw_link, parse_proc_net_dev
 from pulse.collectors.processes import parse_stat_line
 from pulse.desktop_entries import app_id_from_cgroup, exec_basename
+from pulse.ui.drives_view import (drive_icon, drive_subtitle, fmt_capacity, totals_text, usage_level,
+                                  volume_texts)
 from pulse.ui.graph import nice_ceiling
 from pulse.ui.udisks import block_path, is_ntfs_dirty_error, ntfsfix_command
 from pulse.util import (fmt_bits_rate, fmt_bytes, fmt_duration, fmt_freq, fmt_percent, fmt_rate,
@@ -334,6 +336,98 @@ class DesktopEntryTests(unittest.TestCase):
         self.assertEqual(exec_basename("sh -c 'exec /usr/bin/foo --bar'"), "foo")
         self.assertEqual(exec_basename("flatpak run --branch=stable --file-forwarding org.gnome.Calculator @@u %U @@"), "org.gnome.Calculator")
         self.assertIsNone(exec_basename(""))
+
+
+GIB = 1024 ** 3
+TIB = 1024 ** 4
+
+
+class DriveCapacityTests(unittest.TestCase):
+    """The numbers and wording behind the Drives tab."""
+
+    ROOT = VolumeInfo("nvme0n1p2", "ext4", "", "/", size=3725 * GIB, total=3665 * GIB, used=3450 * GIB, free=29 * GIB)
+    DATA = VolumeInfo("sda1", "ntfs", "Ext HD", "/run/media/me/Ext HD", size=3726 * GIB, total=3726 * GIB,
+                      used=322 * GIB, free=3404 * GIB)
+    SPARE = VolumeInfo("sdb1", "exfat", "", "", size=100 * GIB)
+
+    def test_usage_is_counted_like_df(self):
+        # used / (used + available): the 186 GiB ext4 keeps back for root is neither
+        self.assertAlmostEqual(self.ROOT.used_fraction, 3450 / 3479)
+        self.assertEqual(self.ROOT.reserved, 186 * GIB)
+        self.assertEqual(self.ROOT.capacity, 3665 * GIB)
+        self.assertAlmostEqual(self.DATA.used_fraction, 322 / 3726)
+        self.assertEqual(self.DATA.reserved, 0)
+
+    def test_unmounted_volume_has_a_size_but_no_usage(self):
+        self.assertIsNone(self.SPARE.used_fraction)
+        self.assertEqual(self.SPARE.reserved, 0)
+        self.assertEqual(self.SPARE.capacity, 100 * GIB)
+        # mounted but reporting no blocks (some pseudo filesystems): no division by zero
+        self.assertIsNone(VolumeInfo("sdx1", "vfat", "", "/mnt/x").used_fraction)
+
+    def test_filesystems_include_mapped_devices_once(self):
+        info = DiskInfo("nvme0n1", "Model", "NVMe", 4000 * GIB, mounts=[
+            MountInfo("/boot/efi", "/dev/nvme0n1p1", "vfat", GIB, 0, GIB, "nvme0n1p1"),
+            MountInfo("/", "/dev/mapper/vg-root", "ext4", 900 * GIB, 830 * GIB, 25 * GIB, "dm-1"),
+            MountInfo("/var/snapshots", "/dev/mapper/vg-root", "ext4", 900 * GIB, 830 * GIB, 25 * GIB, "dm-1"),
+        ], volumes=[VolumeInfo("nvme0n1p1", "vfat", "", "/boot/efi", GIB, GIB, 0, GIB),
+                    VolumeInfo("nvme0n1p2", "crypto_LUKS", size=3999 * GIB)])
+        fs = info.filesystems
+        self.assertEqual([v.device for v in fs], ["nvme0n1p1", "nvme0n1p2", "dm-1"])
+        self.assertEqual((fs[2].mountpoint, fs[2].fstype, fs[2].total, fs[2].free), ("/", "ext4", 900 * GIB, 25 * GIB))
+        self.assertAlmostEqual(fs[2].used_fraction, 830 / 855)
+        self.assertEqual(len(info.volumes), 2, "building the list must not add to the volumes")
+
+    def test_usage_levels(self):
+        self.assertEqual(usage_level(None), "normal")
+        self.assertEqual(usage_level(0.0), "normal")
+        self.assertEqual(usage_level(0.899), "normal")
+        self.assertEqual(usage_level(0.90), "warning")
+        self.assertEqual(usage_level(0.949), "warning")
+        self.assertEqual(usage_level(0.95), "critical")
+        self.assertEqual(usage_level(1.0), "critical")
+        self.assertEqual(usage_level(self.ROOT.used_fraction), "critical")
+        self.assertEqual(usage_level(self.DATA.used_fraction), "normal")
+
+    def test_fmt_capacity(self):
+        self.assertEqual(fmt_capacity(4000787030016), "3.64 TiB")
+        self.assertEqual(fmt_capacity(29 * GIB), "29.0 GiB")
+        self.assertEqual(fmt_capacity(0), "0 B")
+
+    def test_volume_texts(self):
+        figure, meta, usage = volume_texts(self.ROOT)
+        self.assertEqual(figure, "29.0 GiB free of 3.58 TiB")
+        self.assertEqual(meta, "nvme0n1p2 · ext4 · 186.0 GiB reserved for root")
+        self.assertEqual(usage, "3.37 TiB used · 99%")
+        # a labelled volume shows where it is mounted; nothing is reserved on NTFS
+        self.assertEqual(volume_texts(self.DATA), ("3.32 TiB free of 3.64 TiB", "sda1 · ntfs · /run/media/me/Ext HD",
+                                                   "322.0 GiB used · 9%"))
+        # not mounted: the partition size, and no made-up usage; the device is already the row's name
+        self.assertEqual(volume_texts(self.SPARE), ("100.0 GiB", "exfat", "Not mounted"))
+        self.assertEqual(volume_texts(VolumeInfo("sdb2", "ntfs", "Backup", size=GIB)), ("1.0 GiB", "sdb2 · ntfs", "Not mounted"))
+        self.assertEqual(volume_texts(VolumeInfo("nvme0n1p3", "swap", size=32 * GIB))[2], "Swap space")
+        self.assertEqual(volume_texts(VolumeInfo("nvme0n1p2", "crypto_LUKS", size=TIB))[2], "Encrypted container")
+
+    def test_drive_identity(self):
+        system = DiskInfo("nvme0n1", "Samsung SSD", "NVMe", 4 * TIB, is_system=True)
+        usb = DiskInfo("sda", "WD Elements", "HDD", 4 * TIB, usb=True)
+        self.assertEqual(drive_subtitle(system), "nvme0n1 · NVMe · System disk")
+        self.assertEqual(drive_subtitle(usb), "sda · HDD · USB")
+        self.assertEqual(drive_icon(system), "drive-harddisk-solidstate-symbolic")
+        self.assertEqual(drive_icon(usb), "drive-harddisk-usb-symbolic")
+        self.assertEqual(drive_icon(DiskInfo("sdc", "ST8000", "HDD", 8 * TIB)), "drive-harddisk-symbolic")
+        self.assertEqual(drive_icon(DiskInfo("mmcblk0", "SD64G", "eMMC / SD", 64 * GIB)), "drive-removable-media-symbolic")
+
+    def test_totals(self):
+        infos = {
+            "nvme0n1": DiskInfo("nvme0n1", "A", "NVMe", 4 * TIB, volumes=[self.ROOT, VolumeInfo("nvme0n1p3", "swap", size=32 * GIB)]),
+            "sda": DiskInfo("sda", "B", "HDD", 4 * TIB, volumes=[self.DATA]),
+        }
+        self.assertEqual(totals_text(infos), "2 drives · 8.00 TiB capacity · 3.68 TiB used · 3.35 TiB free")
+        infos["sdb"] = DiskInfo("sdb", "C", "Removable", 128 * GIB, volumes=[self.SPARE])
+        self.assertEqual(totals_text(infos), "3 drives · 8.12 TiB capacity · 3.68 TiB used · 3.35 TiB free · 1 volume not mounted")
+        self.assertEqual(totals_text({"sdb": infos["sdb"]}), "1 drive · 128.0 GiB capacity · 1 volume not mounted")
+        self.assertEqual(totals_text({}), "0 drives · 0 B capacity")
 
 
 if __name__ == "__main__":

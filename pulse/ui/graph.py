@@ -22,6 +22,8 @@ COLORS = {
     "dec": "#e5a50a",
     "swap": "#c01c28",
     "fg": "#777777",
+    "warning": "#e5a50a",
+    "critical": "#e01b24",
 }
 
 
@@ -240,3 +242,44 @@ class CompositionBar(Gtk.Widget):
         snapshot.pop()
         border = rgba(fg.red, fg.green, fg.blue, 0.25)
         snapshot.append_border(frame, [1.0, 1.0, 1.0, 1.0], [border, border, border, border])
+
+
+class UsageBar(Gtk.Widget):
+    """Thin meter with rounded ends. The track is a tint of the fill colour, so a warning
+    colour reads across the whole bar and not only on the filled part."""
+
+    def __init__(self, height: int = 8):
+        super().__init__(accessible_role=Gtk.AccessibleRole.METER)
+        self.fraction = 0.0
+        self.color = hex_to_rgb(COLORS["disk"])
+        self.set_hexpand(True)
+        self.set_valign(Gtk.Align.CENTER)
+        self.set_size_request(48, height)
+        self.update_property([Gtk.AccessibleProperty.VALUE_MIN, Gtk.AccessibleProperty.VALUE_MAX], [0.0, 1.0])
+
+    def set_value(self, fraction: float, color: str, text: str = "") -> None:
+        """`text` is what a screen reader announces and what hovering shows."""
+        fraction = min(1.0, max(0.0, fraction))
+        rgb = hex_to_rgb(color)
+        if (fraction, rgb) != (self.fraction, self.color):
+            self.fraction, self.color = fraction, rgb
+            self.queue_draw()
+        if text != (self.get_tooltip_text() or ""):
+            self.set_tooltip_text(text or None)
+            self.update_property([Gtk.AccessibleProperty.VALUE_NOW, Gtk.AccessibleProperty.VALUE_TEXT], [fraction, text])
+
+    def do_snapshot(self, snapshot: Gtk.Snapshot) -> None:
+        width = float(self.get_width())
+        height = float(self.get_height())
+        if width <= 2 or height <= 2:
+            return
+        r, g, b = self.color
+        radius = height / 2.0
+        snapshot.push_rounded_clip(_rounded(0, 0, width, height, radius))
+        snapshot.append_color(rgba(r, g, b, 0.2), _rect(0, 0, width, height))
+        snapshot.pop()
+        if self.fraction > 0:
+            filled = max(height, self.fraction * width)  # a sliver still shows as a dot
+            snapshot.push_rounded_clip(_rounded(0, 0, filled, height, radius))
+            snapshot.append_color(rgba(r, g, b, 1.0), _rect(0, 0, filled, height))
+            snapshot.pop()

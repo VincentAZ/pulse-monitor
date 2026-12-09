@@ -159,6 +159,39 @@ class InfoList(Gtk.Grid):
             lbl.set_label(text)
 
 
+def sync_sorted_store(store: Gio.ListStore, items: dict, rows: dict, new_item, apply, sorter) -> None:
+    """Make a table's store hold one item per entry of `rows`, then re-sort the table.
+
+    `items` maps each key of `rows` to its item in `store`. `new_item(key)` makes an empty item,
+    and `apply(item, row)` copies one row's values into an item.
+
+    The order matters. Gtk.SortListModel merges added items into the ones it already holds,
+    trusting that those are still sorted. So new items go in while the existing ones still have
+    the values they were last sorted by. Changing those first would make the merge run on a stale
+    order, which GTK sometimes catches with "Comparison method violates its general contract".
+    Only after that are the existing items updated and the sorter told that everything changed
+    (it does not notice property changes by itself).
+    """
+    gone = {items.pop(key) for key in [key for key in items if key not in rows]}
+    if gone:
+        for i in range(store.get_n_items() - 1, -1, -1):  # from the end, so indices stay valid
+            if store.get_item(i) in gone:
+                store.remove(i)
+    kept = [(items[key], row) for key, row in rows.items() if key in items]
+    added = []
+    for key, row in rows.items():
+        if key not in items:
+            item = items[key] = new_item(key)
+            apply(item, row)
+            added.append(item)
+    if added:
+        store.splice(store.get_n_items(), 0, added)
+    for item, row in kept:
+        apply(item, row)
+    if sorter is not None:
+        sorter.changed(Gtk.SorterChange.DIFFERENT)
+
+
 def section_title(text: str) -> Gtk.Label:
     return label(text, ["heading"])
 

@@ -1,4 +1,4 @@
-"""Main window: Performance (sidebar + pages), GPU, Processes and Apps tabs."""
+"""Main window: Performance (sidebar + pages), GPU, Processes, Apps and Drives tabs."""
 from __future__ import annotations
 
 import logging
@@ -13,6 +13,7 @@ from gi.repository import Adw, Gio, GLib, Gtk  # noqa: E402
 from .. import APP_NAME  # noqa: E402
 from .apps_view import AppsView  # noqa: E402
 from .capture import capture_widget  # noqa: E402
+from .drives_view import DrivesView  # noqa: E402
 from .gpu_view import GpuView  # noqa: E402
 from .pages.cpu import CpuPage  # noqa: E402
 from .pages.disk import DiskPage  # noqa: E402
@@ -101,16 +102,24 @@ class PulseWindow(Adw.ApplicationWindow):
         self.apps_view = AppsView(self)
         self.view_stack.add_titled_with_icon(self.apps_view, "apps", "Apps", "view-grid-symbolic")
 
+        # Drives tab
+        self.drives_view = DrivesView(self)
+        self.view_stack.add_titled_with_icon(self.drives_view, "drives", "Drives", "drive-harddisk-symbolic")
+
         self.view_stack.connect("notify::visible-child-name", self._on_tab_changed)
         self._on_tab_changed()
 
-        # responsive layout
-        bp = Adw.Breakpoint.new(Adw.BreakpointCondition.parse("max-width: 720sp"))
-        bp.add_setter(self.switcher_bar, "reveal", True)
+        # responsive layout: the tabs move to a bottom bar before their titles would be cut off
+        # (five of them need about 900px in the header), and the device list collapses below 720.
+        # When both conditions hold, libadwaita applies the breakpoint added last.
         self.narrow_title = Adw.WindowTitle(title=APP_NAME)
-        bp.add_setter(self.header, "title-widget", self.narrow_title)
-        bp.add_setter(self.split, "collapsed", True)
-        self.add_breakpoint(bp)
+        for condition, collapse in (("max-width: 900sp", False), ("max-width: 720sp", True)):
+            bp = Adw.Breakpoint.new(Adw.BreakpointCondition.parse(condition))
+            bp.add_setter(self.switcher_bar, "reveal", True)
+            bp.add_setter(self.header, "title-widget", self.narrow_title)
+            if collapse:
+                bp.add_setter(self.split, "collapsed", True)
+            self.add_breakpoint(bp)
 
         # actions
         kernel_action = Gio.SimpleAction.new_stateful("kernel-threads", None, GLib.Variant.new_boolean(settings.get("show_kernel_threads")))
@@ -121,8 +130,9 @@ class PulseWindow(Adw.ApplicationWindow):
                          ("tab-gpu", lambda *_: self.view_stack.set_visible_child_name("gpu")),
                          ("tab-processes", lambda *_: self.view_stack.set_visible_child_name("processes")),
                          ("tab-apps", lambda *_: self.view_stack.set_visible_child_name("apps")),
+                         ("tab-drives", lambda *_: self.view_stack.set_visible_child_name("drives")),
                          ("end-process", lambda *_: self.process_view.signal_selected(15)),
-                         ("refresh", lambda *_: self.sampler.request_sample())):
+                         ("refresh", lambda *_: self.refresh())):
             act = Gio.SimpleAction.new(name, None)
             act.connect("activate", cb)
             self.add_action(act)
@@ -143,6 +153,15 @@ class PulseWindow(Adw.ApplicationWindow):
     def focus_search(self) -> None:
         self.view_stack.set_visible_child_name("processes")
         self.process_view.toggle_search(True)
+
+    def refresh(self) -> None:
+        """Sample now, and re-read mounts and free space instead of waiting for the periodic scan."""
+        self.sampler.disk.request_discovery()
+        self.sampler.request_sample()
+
+    def show_drive_activity(self, name: str) -> None:
+        self.view_stack.set_visible_child_name("performance")
+        self.show_page(f"disk.{name}")
 
     def show_processes_for_app(self, name: str, app_id: str) -> None:
         self.view_stack.set_visible_child_name("processes")
@@ -259,6 +278,8 @@ class PulseWindow(Adw.ApplicationWindow):
             self.process_view.update(snap)
         if tab == "apps" or force:
             self.apps_view.update(snap)
+        if tab == "drives" or force:
+            self.drives_view.update(snap)
 
     # -- automated screenshot tour (used by tests) -------------------------
     def set_animations(self, enabled: bool) -> None:
@@ -291,6 +312,7 @@ class PulseWindow(Adw.ApplicationWindow):
         steps.append(("processes", lambda: (self.view_stack.set_visible_child_name("processes"), self.process_view.toggle_search(False))))
         steps.append(("processes-search", lambda: (self.process_view.toggle_search(True), self.process_view.set_search("python"))))
         steps.append(("apps", lambda: (self.process_view.set_search(""), self.process_view.toggle_search(False), self.view_stack.set_visible_child_name("apps"))))
+        steps.append(("drives", lambda: self.view_stack.set_visible_child_name("drives")))
         results: list[tuple[str, bool]] = []
         state = {"i": 0, "phase": 0}
 

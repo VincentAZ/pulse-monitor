@@ -75,6 +75,7 @@ class PulseApplication(Adw.Application):
         self.set_accels_for_action("win.tab-gpu", ["<Control>2"])
         self.set_accels_for_action("win.tab-processes", ["<Control>3"])
         self.set_accels_for_action("win.tab-apps", ["<Control>4"])
+        self.set_accels_for_action("win.tab-drives", ["<Control>5"])
         self.set_accels_for_action("win.end-process", ["Delete"])
         self.set_accels_for_action("win.refresh", ["F5"])
 
@@ -134,14 +135,15 @@ class PulseApplication(Adw.Application):
             section = Adw.ShortcutsSection(title="General")
             for title, accel in (("Search processes", "<Control>f"), ("Preferences", "<Control>comma"),
                                  ("Performance tab", "<Control>1"), ("GPU tab", "<Control>2"), ("Processes tab", "<Control>3"),
-                                 ("Apps tab", "<Control>4"), ("End selected process", "Delete"), ("Refresh now", "F5"),
+                                 ("Apps tab", "<Control>4"), ("Drives tab", "<Control>5"),
+                                 ("End selected process", "Delete"), ("Refresh now", "F5"),
                                  ("Keyboard shortcuts", "<Control>question"), ("Quit", "<Control>q")):
                 section.add(Adw.ShortcutsItem.new(title, accel))
             dialog.add(section)
             dialog.present(self.window)
         except (AttributeError, TypeError) as exc:
             log.warning("shortcuts dialog unavailable: %s", exc)
-            self.window.toast("Ctrl+F search · Ctrl+1..4 tabs · Ctrl+, preferences · Ctrl+Q quit")
+            self.window.toast("Ctrl+F search · Ctrl+1..5 tabs · Ctrl+, preferences · Ctrl+Q quit")
 
 
 def Gdk_display():

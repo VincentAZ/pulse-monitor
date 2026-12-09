@@ -8,7 +8,7 @@ from gi.repository import Gio, GObject, Gtk, Pango  # noqa: E402
 
 from ..util import fmt_bytes, fmt_percent, fmt_rate  # noqa: E402
 from .graph import COLORS, HistoryGraph, Series  # noqa: E402
-from .widgets import label  # noqa: E402
+from .widgets import label, sync_sorted_store  # noqa: E402
 
 
 class GpuCard(Gtk.Box):
@@ -294,30 +294,8 @@ class GpuView(Gtk.Paned):
             dev = self.index_by_key.get(key, 0)
             for pid, gp in g.processes.items():
                 current[f"{key}:{pid}"] = (dev, gp, snap.processes.get(pid))
-        gone = [u for u in self.items if u not in current]
-        if gone:
-            gone_set = set(gone)
-            for i in range(self.store.get_n_items() - 1, -1, -1):
-                if self.store.get_item(i).uid in gone_set:
-                    self.store.remove(i)
-            for u in gone:
-                del self.items[u]
-        new_items = []
-        for uid, (dev, gp, ps) in current.items():
-            item = self.items.get(uid)
-            if item is None:
-                item = GpuProcItem()
-                item.uid = uid
-                item.apply(dev, gp, ps)
-                self.items[uid] = item
-                new_items.append(item)
-            else:
-                item.apply(dev, gp, ps)
-        if new_items:
-            self.store.splice(self.store.get_n_items(), 0, new_items)
-        sorter = self.view.get_sorter()
-        if sorter is not None:
-            sorter.changed(Gtk.SorterChange.DIFFERENT)
+        sync_sorted_store(self.store, self.items, current, lambda uid: GpuProcItem(uid=uid),
+                          lambda item, row: item.apply(*row), self.view.get_sorter())
         total_vram = sum(gp.vram or 0 for g in snap.gpus.values() for gp in g.processes.values())
         self.footer.set_label(f"{len(current)} GPU processes · {fmt_bytes(total_vram)} VRAM in use by processes · "
                               + "  ".join(f"GPU {self.index_by_key.get(k, 0)}: {fmt_percent(g.util)}" for k, g in snap.gpus.items()))

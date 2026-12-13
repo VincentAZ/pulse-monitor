@@ -3,14 +3,14 @@
   <h1>Pulse</h1>
   <p><strong>Mission Center and nvtop in one window.</strong></p>
   <p>A native system and GPU monitor for Linux: CPU, memory, disks, network, every GPU, and every process touching a GPU.</p>
-  <p>Python · GTK 4 · libadwaita · Reads the kernel directly · No daemons, no accounts, no network</p>
+  <p>Python · GTK 4 · libadwaita · Reads the kernel directly · Local monitoring with optional GPU routing</p>
 
   <p>
     <img alt="Linux" src="https://img.shields.io/badge/Linux-GNOME-4b6b53?style=flat-square&logo=linux&logoColor=white">
     <img alt="Python" src="https://img.shields.io/badge/Python-3.11%2B-315c49?style=flat-square&logo=python&logoColor=white">
     <img alt="GTK" src="https://img.shields.io/badge/UI-GTK_4_%2B_libadwaita-4a745d?style=flat-square&logo=gnome&logoColor=white">
     <img alt="GPUs" src="https://img.shields.io/badge/GPUs-NVIDIA_%7C_AMD_%7C_Intel-315c49?style=flat-square">
-    <img alt="Tests" src="https://img.shields.io/badge/tests-83_passing-315c49?style=flat-square">
+    <img alt="Tests" src="https://img.shields.io/badge/tests-85_passing-315c49?style=flat-square">
     <img alt="License" src="https://img.shields.io/badge/license-MIT-4b6b53?style=flat-square">
   </p>
 </div>
@@ -62,7 +62,7 @@ Every screenshot is produced by the test suite's screenshot tour, so they match 
   eject it cleanly, Pulse tells you why and can clear the dirty flag after a password prompt.
 - **Feels like GNOME.** libadwaita widgets, light and dark themes, a responsive layout that
   collapses to a phone-width window, keyboard shortcuts for everything.
-- **Tested like it matters.** 83 tests across parsers, live collectors, the sampler thread and a
+- **Tested like it matters.** 85 tests across parsers, live collectors, the sampler thread and a
   GUI tour that launches the real app, walks every view and checks the screenshots.
 
 ## Features
@@ -141,6 +141,7 @@ pulse --help
 | Shortcut | Action |
 | --- | --- |
 | Ctrl+1 … Ctrl+5 | Performance, GPU, Processes, Apps, Drives |
+| Ctrl+6 | Routing (when enabled) |
 | Ctrl+F | search processes |
 | Delete | end the selected process |
 | F5 | sample now, and re-read mounts and free space |
@@ -148,8 +149,19 @@ pulse --help
 | Ctrl+? | all shortcuts |
 | Ctrl+Q | quit |
 
-Settings live in `~/.config/pulse/settings.json`. Pulse makes no network connections and
-writes nothing else.
+Settings live in `~/.config/pulse/settings.json`. Standard monitoring reads local system data.
+
+## Optional GPU routing
+
+With a compatible two-GPU ComfyUI router, open `bin/pulse --routing` or press **Ctrl+6**
+on a configured machine. The tab shows GPU load, VRAM, queue activity and recent job placement.
+You can set the preference for new jobs, hide or restore results and release idle ComfyUI memory.
+Closing Pulse leaves rendering alone.
+
+The workstation launcher enables this tab automatically. Alternatively, create the empty file
+`~/.config/pulse/routing-enabled` to connect to the local router on port 8188. A worker with a
+routing bridge on loopback port 8191 uses `~/.config/pulse/routing-worker` instead. The tab
+uses the router's local `/duo/` API. Pulse does not install ComfyUI or set up the bridge.
 
 ## How it works
 

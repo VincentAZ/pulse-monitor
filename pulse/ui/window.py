@@ -14,6 +14,7 @@ from .. import APP_NAME  # noqa: E402
 from .apps_view import AppsView  # noqa: E402
 from .capture import capture_widget  # noqa: E402
 from .drives_view import DrivesView  # noqa: E402
+from .routing_view import ENABLED as ROUTING_ENABLED, RoutingView
 from .gpu_view import GpuView  # noqa: E402
 from .pages.cpu import CpuPage  # noqa: E402
 from .pages.disk import DiskPage  # noqa: E402
@@ -106,14 +107,23 @@ class PulseWindow(Adw.ApplicationWindow):
         self.drives_view = DrivesView(self)
         self.view_stack.add_titled_with_icon(self.drives_view, "drives", "Drives", "drive-harddisk-symbolic")
 
+        self.routing_view = None
+        if ROUTING_ENABLED or getattr(app, "routing", False):
+            self.routing_view = RoutingView(self)
+            self.view_stack.add_titled_with_icon(self.routing_view, "routing", "Routing", "network-wired-symbolic")
+            routing = Gio.SimpleAction.new("tab-routing", None)
+            routing.connect("activate", lambda *_: self.view_stack.set_visible_child_name("routing"))
+            self.add_action(routing)
+
         self.view_stack.connect("notify::visible-child-name", self._on_tab_changed)
         self._on_tab_changed()
 
         # responsive layout: the tabs move to a bottom bar before their titles would be cut off
-        # (five of them need about 900px in the header), and the device list collapses below 720.
+        # (six of them need about 1050px in the header), and the device list collapses below 720.
         # When both conditions hold, libadwaita applies the breakpoint added last.
         self.narrow_title = Adw.WindowTitle(title=APP_NAME)
-        for condition, collapse in (("max-width: 900sp", False), ("max-width: 720sp", True)):
+        switch_at = 1050 if self.routing_view is not None else 900
+        for condition, collapse in ((f"max-width: {switch_at}sp", False), ("max-width: 720sp", True)):
             bp = Adw.Breakpoint.new(Adw.BreakpointCondition.parse(condition))
             bp.add_setter(self.switcher_bar, "reveal", True)
             bp.add_setter(self.header, "title-widget", self.narrow_title)

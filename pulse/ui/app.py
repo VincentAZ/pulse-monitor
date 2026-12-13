@@ -24,6 +24,8 @@ class PulseApplication(Adw.Application):
     def __init__(self):
         # NON_UNIQUE: a monitor may be opened several times (and tests run instances in parallel)
         super().__init__(application_id=APP_ID, flags=Gio.ApplicationFlags.NON_UNIQUE)
+        self.routing = False
+        self.add_main_option("routing", 0, GLib.OptionFlags.NONE, GLib.OptionArg.NONE, "Open GPU Routing", None)
         self.settings = Settings()
         self.sampler: Sampler | None = None
         self.window: PulseWindow | None = None
@@ -44,6 +46,10 @@ class PulseApplication(Adw.Application):
         if options.contains("version"):
             print(f"{APP_NAME} {__version__}")
             return 0
+        if options.contains("routing"):
+            self.routing = True
+            self.set_application_id("local.GPURouting")
+            GLib.set_prgname("local.GPURouting")
         if options.contains("config"):
             self.settings = Settings(options.lookup_value("config", None).get_string())
         if options.contains("interval"):
@@ -84,6 +90,11 @@ class PulseApplication(Adw.Application):
             self.sampler = Sampler(interval_s=self.settings.interval_s, history_points=self.settings.history_points,
                                    callback=self._deliver_snapshot)
             self.window = PulseWindow(self, self.sampler, self.settings)
+            if self.window.routing_view is not None:
+                self.set_accels_for_action("win.tab-routing", ["<Control>6"])
+            if self.routing:
+                self.window.set_icon_name("local.GPURouting")
+                self.window.view_stack.set_visible_child_name("routing")
             self.sampler.start()
             if self.screenshot_dir:
                 GLib.timeout_add(int(self.tour_delay * 1000), self._begin_tour)
@@ -135,15 +146,18 @@ class PulseApplication(Adw.Application):
             section = Adw.ShortcutsSection(title="General")
             for title, accel in (("Search processes", "<Control>f"), ("Preferences", "<Control>comma"),
                                  ("Performance tab", "<Control>1"), ("GPU tab", "<Control>2"), ("Processes tab", "<Control>3"),
-                                 ("Apps tab", "<Control>4"), ("Drives tab", "<Control>5"),
+                                 ("Apps tab", "<Control>4"), ("Drives tab", "<Control>5"), ("Routing tab", "<Control>6"),
                                  ("End selected process", "Delete"), ("Refresh now", "F5"),
                                  ("Keyboard shortcuts", "<Control>question"), ("Quit", "<Control>q")):
+                if title == "Routing tab" and self.window.routing_view is None:
+                    continue
                 section.add(Adw.ShortcutsItem.new(title, accel))
             dialog.add(section)
             dialog.present(self.window)
         except (AttributeError, TypeError) as exc:
             log.warning("shortcuts dialog unavailable: %s", exc)
-            self.window.toast("Ctrl+F search · Ctrl+1..5 tabs · Ctrl+, preferences · Ctrl+Q quit")
+            last = 6 if self.window.routing_view is not None else 5
+            self.window.toast(f"Ctrl+F search · Ctrl+1..{last} tabs · Ctrl+, preferences · Ctrl+Q quit")
 
 
 def Gdk_display():
